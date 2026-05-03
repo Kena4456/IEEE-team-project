@@ -17,16 +17,23 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
-      // Allow only Northwestern emails logic:
-      if (currentUser && !currentUser.email.endsWith('@northwestern.edu') && !currentUser.email.endsWith('@u.northwestern.edu')) {
-        signOut(auth);
-        alert('Please log in with a valid Northwestern email address (@northwestern.edu or @u.northwestern.edu).');
-        setUser(null);
+      // Restrict access to Northwestern emails only.
+      const email = currentUser?.email || ''
+      const isNU = /@(u\.)?northwestern\.edu$/i.test(email)
+      if (currentUser && !isNU) {
+        // Drop the bad session and stash a reason for Login.jsx to surface inline.
+        try {
+          window.sessionStorage.setItem(
+            'authRejection',
+            'Sign-in is restricted to Northwestern emails. Use your @u.northwestern.edu account.'
+          )
+        } catch { /* sessionStorage unavailable — login will fall back to generic message */ }
+        signOut(auth)
+        setUser(null)
       } else {
-        setUser(currentUser);
+        setUser(currentUser)
       }
-      
-      setLoading(false);
+      setLoading(false)
     });
     return unsubscribe;
   }, []);
