@@ -1,51 +1,72 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 import { useAuth } from './AuthContext'
+import {
+  addUserClass,
+  removeUserClass,
+  subscribeToUserClasses,
+} from '../lib/userClasses'
 
 const ClassesContext = createContext()
 
-const STORAGE_KEY_PREFIX = 'classhub.myClasses.'
-
-function readFromStorage(uid) {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY_PREFIX + uid)
-    if (!raw) return []
-    const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed : []
-  } catch {
-    return []
-  }
-}
-
-function writeToStorage(uid, classes) {
-  try {
-    localStorage.setItem(STORAGE_KEY_PREFIX + uid, JSON.stringify(classes))
-  } catch {
-    /* quota or disabled storage — silently degrade to in-memory */
-  }
-}
-
+/**
+ * Holds the current user's "My Classes" list, sourced live from Firestore at
+ * /users/{uid}/classes. Pushes optimistic updates locally on add/remove so the
+ * sidebar feels instant; Firestore's onSnapshot reconciles a moment later.
+ */
 export function ClassesProvider({ children }) {
   const { user } = useAuth()
-  const uid = user?.uid || 'guest'
-  const [classes, setClasses] = useState(() => readFromStorage(uid))
+  const uid = user?.uid || null
+
+  const [classes, setClasses] = useState([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState(null)
 
   useEffect(() => {
-    setClasses(readFromStorage(uid))
+    if (!uid) {
+      setClasses([])
+      setLoading(false)
+      setError(null)
+      return
+    }
+    setLoading(true)
+    setError(null)
+    const unsub = subscribeToUserClasses(uid, (next, err) => {
+      if (err) {
+        setError(err)
+        setLoading(false)
+        return
+      }
+      setClasses(next)
+      setLoading(false)
+    })
+    return unsub
   }, [uid])
 
-  useEffect(() => {
-    writeToStorage(uid, classes)
-  }, [uid, classes])
-
-  function addClass(course) {
-    setClasses((prev) => {
-      if (prev.some((c) => c.id === course.id)) return prev
-      return [...prev, course]
-    })
+  async function addClass(course) {
+    if (!uid) return
+    if (classes.some((c) => c.id === course.id)) return
+    // Optimistic — Firestore snapshot will overwrite shortly with server data.
+    setClasses((prev) =>
+      prev.some((c) => c.id === course.id) ? prev : [...prev, course]
+    )
+    try {
+      await addUserClass(uid, course)
+    } catch (e) {
+      setError(e)
+      setClasses((prev) => prev.filter((c) => c.id !== course.id))
+    }
   }
 
-  function removeClass(id) {
+  async function removeClass(id) {
+    if (!uid) return
+    const prevSnapshot = classes
     setClasses((prev) => prev.filter((c) => c.id !== id))
+    try {
+      await removeUserClass(uid, id)
+    } catch (e) {
+      setError(e)
+      setClasses(prevSnapshot)
+    }
   }
 
   function hasClass(id) {
@@ -53,7 +74,9 @@ export function ClassesProvider({ children }) {
   }
 
   return (
-    <ClassesContext.Provider value={{ classes, addClass, removeClass, hasClass }}>
+    <ClassesContext.Provider
+      value={{ classes, addClass, removeClass, hasClass, loading, error }}
+    >
       {children}
     </ClassesContext.Provider>
   )
