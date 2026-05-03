@@ -1,145 +1,47 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { useParams } from 'react-router-dom'
+import { useAuth } from './context/AuthContext'
+import {
+  sendMessage,
+  softDeleteMessage,
+  subscribeToMessages,
+  buildThreadTree,
+} from './lib/classChat'
 
-// ─── Seed data ────────────────────────────────────────────────────────────────
-
-const SEED_THREADS = [
-  {
-    id: 1,
-    author: 'Alex Chen',
-    initials: 'AC',
-    avatarBg: '#C7D2FE',
-    avatarColor: '#4338CA',
-    badge: 'Previously Took Course',
-    time: '10:15 AM',
-    text: "Hey everyone! For the midterm review, I'd suggest focusing on AVL tree rotations and the Big-O analysis of Dijkstra's. Those were common stumbling blocks when I took this last year.",
-    pinned: true,
-    replies: [
-      {
-        id: 11,
-        author: 'Jordan Smith',
-        initials: 'JS',
-        avatarBg: '#D1FAE5',
-        avatarColor: '#065F46',
-        time: '10:20 AM',
-        replies: [
-          {
-            id: 111,
-            author: 'Alex Chen',
-            initials: 'AC',
-            avatarBg: '#C7D2FE',
-            avatarColor: '#4338CA',
-            badge: 'Previously Took Course',
-            time: '10:25 AM',
-            text: "Visualgo.net is amazing! Also the textbook has a good interactive section. I can share my notes if you want.",
-            pinned: true,
-            replies: [
-              {
-                id: 1111,
-                author: 'Jordan Smith',
-                initials: 'JS',
-                avatarBg: '#D1FAE5',
-                avatarColor: '#065F46',
-                time: '10:27 AM',
-                text: "That would be super helpful! Thanks so much!",
-                replies: [],
-              },
-            ],
-            hiddenCount: 0,
-          },
-          {
-            id: 112,
-            anonymous: true,
-            avatarBg: '#E5E7EB',
-            badge: 'Anonymous',
-            time: '10:30 AM',
-            text: "I've been using the same resource and it really helps. Also recommend doing practice problems from LeetCode.",
-            replies: [],
-          },
-        ],
-        hiddenCount: 1,
-        text: "Thanks Alex! Quick question: is there a specific resource you used to practice the rotations?",
-      },
-    ],
-    hiddenCount: 0,
-  },
-  {
-    id: 2,
-    author: 'Sarah Johnson',
-    initials: 'SJ',
-    avatarBg: '#FEE2E2',
-    avatarColor: '#991B1B',
-    time: '10:35 AM',
-    text: "Do you think graph algorithms will be heavily tested?",
-    replies: [
-      {
-        id: 21,
-        anonymous: true,
-        avatarBg: '#E5E7EB',
-        badge: 'Anonymous',
-        time: '10:40 AM',
-        text: "I'm also curious about this. The problem sets had a lot of graph problems.",
-        replies: [],
-      },
-    ],
-    hiddenCount: 1,
-  },
-  {
-    id: 3,
-    author: 'Maya Patel',
-    initials: 'MP',
-    avatarBg: '#FCE7F3',
-    avatarColor: '#9D174D',
-    time: '11:05 AM',
-    text: "I'm also struggling with the red-black tree deletions. Anyone down for a study session tomorrow at the library?",
-    replies: [
-      {
-        id: 31,
-        author: 'Liam Williams',
-        initials: 'LW',
-        avatarBg: '#EDE9FE',
-        avatarColor: '#5B21B6',
-        badge: 'Previously Took Course',
-        time: '11:15 AM',
-        text: "I can join! Red-black trees are tricky. Maya, I'm happy to explain the double-black cases for 30 mins.",
-        replies: [],
-      },
-    ],
-    hiddenCount: 0,
-  },
+// Stable colors for non-anonymous avatars derived from author uid.
+const AVATAR_PALETTE = [
+  { bg: '#C7D2FE', fg: '#4338CA' },
+  { bg: '#D1FAE5', fg: '#065F46' },
+  { bg: '#FEE2E2', fg: '#991B1B' },
+  { bg: '#FCE7F3', fg: '#9D174D' },
+  { bg: '#EDE9FE', fg: '#5B21B6' },
+  { bg: '#FFEDD5', fg: '#9A3412' },
+  { bg: '#FEF3C7', fg: '#92400E' },
+  { bg: '#DBEAFE', fg: '#1E40AF' },
 ]
 
-// ─── Helpers ──────────────────────────────────────────────────────────────────
-
-let nextId = 9000
-
-function now() {
-  return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+function colorForUid(uid) {
+  if (!uid) return AVATAR_PALETTE[0]
+  let hash = 0
+  for (let i = 0; i < uid.length; i++) hash = (hash * 31 + uid.charCodeAt(i)) | 0
+  return AVATAR_PALETTE[Math.abs(hash) % AVATAR_PALETTE.length]
 }
 
-/** Deep-clone threads and append a reply at the target id */
-function appendReply(threads, targetId, newMsg) {
-  return threads.map((t) => {
-    if (t.id === targetId) return { ...t, replies: [...(t.replies || []), newMsg] }
-    return { ...t, replies: appendReply(t.replies || [], targetId, newMsg) }
-  })
+function initialsFromName(name) {
+  if (!name) return '?'
+  const parts = String(name).trim().split(/\s+/)
+  if (parts.length === 1) return parts[0][0]?.toUpperCase() || '?'
+  return ((parts[0][0] || '') + (parts[parts.length - 1][0] || '')).toUpperCase()
 }
 
-/** Deep-clone and clear hiddenCount at target id */
-function expandHidden(threads, targetId) {
-  return threads.map((t) => {
-    if (t.id === targetId) return { ...t, hiddenCount: 0 }
-    return { ...t, replies: expandHidden(t.replies || [], targetId) }
-  })
+function formatTime(ts) {
+  if (!ts) return ''
+  const d = ts?.toDate ? ts.toDate() : ts instanceof Date ? ts : null
+  if (!d) return ''
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
 
-/** Remove a message by id at any depth */
-function deleteMessage(threads, targetId) {
-  return threads
-    .filter((t) => t.id !== targetId)
-    .map((t) => ({ ...t, replies: deleteMessage(t.replies || [], targetId) }))
-}
-
-// ─── Sub-components ───────────────────────────────────────────────────────────
+// ─── Toggle ───────────────────────────────────────────────────────────────────
 
 function Toggle({ checked, onChange }) {
   return (
@@ -155,7 +57,7 @@ function Toggle({ checked, onChange }) {
 }
 
 function AvatarBubble({ msg, size }) {
-  if (msg.anonymous) {
+  if (msg.author?.anonymous) {
     return (
       <div
         className="rounded-full flex items-center justify-center flex-shrink-0"
@@ -168,32 +70,23 @@ function AvatarBubble({ msg, size }) {
       </div>
     )
   }
+  const colors = colorForUid(msg.author?.uid)
   return (
     <div
       className="rounded-full flex items-center justify-center font-bold flex-shrink-0"
-      style={{ width: size, height: size, backgroundColor: msg.avatarBg, color: msg.avatarColor, fontSize: Math.round(size * 0.32) }}
+      style={{ width: size, height: size, backgroundColor: colors.bg, color: colors.fg, fontSize: Math.round(size * 0.32) }}
     >
-      {msg.initials}
+      {initialsFromName(msg.author?.name)}
     </div>
   )
 }
 
-function BadgeChip({ type }) {
-  if (type === 'Previously Took Course') {
-    return (
-      <span style={{ fontSize: 11, backgroundColor: '#FEF9C3', color: '#854D0E', border: '1px solid #FDE047', borderRadius: 4, padding: '2px 8px', fontWeight: 600, whiteSpace: 'nowrap' }}>
-        Previously Took Course
-      </span>
-    )
-  }
-  if (type === 'Anonymous') {
-    return (
-      <span style={{ fontSize: 11, backgroundColor: '#F3F4F6', color: '#6B7280', border: '1px solid #E5E7EB', borderRadius: 4, padding: '2px 8px', fontWeight: 600 }}>
-        Anonymous
-      </span>
-    )
-  }
-  return null
+function AnonymousBadge() {
+  return (
+    <span style={{ fontSize: 11, backgroundColor: '#F3F4F6', color: '#6B7280', border: '1px solid #E5E7EB', borderRadius: 4, padding: '2px 8px', fontWeight: 600 }}>
+      Anonymous
+    </span>
+  )
 }
 
 function ReplyInput({ onSubmit, onCancel }) {
@@ -232,17 +125,14 @@ function ReplyInput({ onSubmit, onCancel }) {
   )
 }
 
-// ─── Recursive message ────────────────────────────────────────────────────────
-
-function Message({ msg, depth, onAddReply, onExpand, onDelete }) {
+function Message({ msg, depth, currentUid, onReply, onDelete }) {
   const [replying, setReplying] = useState(false)
   const avatarSize = depth === 0 ? 40 : depth === 1 ? 32 : 28
-  const visibleReplies = (msg.replies || []).slice(0, Math.max(0, (msg.replies || []).length - (msg.hiddenCount || 0)))
-  const hiddenCount = msg.hiddenCount || 0
-  const isOwn = msg.isOwn === true
+  const isOwn = msg.author?.uid === currentUid && !msg.deleted
+  const displayName = msg.author?.anonymous ? 'Anonymous' : msg.author?.name || 'Student'
 
   function handleReplySubmit(text) {
-    onAddReply(msg.id, text)
+    onReply(msg.id, text)
     setReplying(false)
   }
 
@@ -251,19 +141,16 @@ function Message({ msg, depth, onAddReply, onExpand, onDelete }) {
       <div className="flex gap-3 group">
         <AvatarBubble msg={msg} size={avatarSize} />
         <div className="flex-1 min-w-0">
-          {/* Name + badge + time + delete */}
           <div className="flex items-center justify-between gap-2 mb-1">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-sm font-bold text-gray-800">
-                {msg.anonymous ? 'Anonymous' : msg.author}
-              </span>
-              {msg.badge && <BadgeChip type={msg.badge} />}
+              <span className="text-sm font-bold text-gray-800">{displayName}</span>
+              {msg.author?.anonymous && <AnonymousBadge />}
               <span className="flex items-center gap-1 text-xs text-gray-400">
                 <svg className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24">
                   <circle cx="12" cy="12" r="10" />
                   <polyline points="12 6 12 12 16 14" />
                 </svg>
-                {msg.time}
+                {formatTime(msg.createdAt) || '…'}
               </span>
             </div>
             {isOwn && (
@@ -279,128 +166,167 @@ function Message({ msg, depth, onAddReply, onExpand, onDelete }) {
             )}
           </div>
 
-          {/* Text */}
-          <p className="text-sm text-gray-700 leading-relaxed">{msg.text}</p>
+          <p className={`text-sm leading-relaxed ${msg.deleted ? 'text-gray-400 italic' : 'text-gray-700'}`}>
+            {msg.deleted ? 'Message deleted.' : msg.text}
+          </p>
 
-          {/* Reply button */}
-          <div className="flex items-center gap-4 mt-2">
-            <button
-              onClick={() => setReplying((v) => !v)}
-              className="flex items-center gap-1 text-xs text-gray-400 hover:text-purple-600 transition-colors"
-            >
-              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
-              </svg>
-              Reply
-            </button>
-            {(msg.replies || []).length > 0 && (
-              <span className="text-xs text-gray-400">
-                {(msg.replies || []).length} {(msg.replies || []).length === 1 ? 'reply' : 'replies'}
-              </span>
-            )}
-          </div>
-
-          {/* Pinned bookmark removed */}
-
-          {/* Inline reply input */}
-          {replying && (
-            <ReplyInput onSubmit={handleReplySubmit} onCancel={() => setReplying(false)} />
+          {!msg.deleted && (
+            <div className="flex items-center gap-4 mt-2">
+              <button
+                onClick={() => setReplying((v) => !v)}
+                className="flex items-center gap-1 text-xs text-gray-400 hover:text-purple-600 transition-colors"
+              >
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
+                </svg>
+                Reply
+              </button>
+              {(msg.replies || []).length > 0 && (
+                <span className="text-xs text-gray-400">
+                  {msg.replies.length} {msg.replies.length === 1 ? 'reply' : 'replies'}
+                </span>
+              )}
+            </div>
           )}
+
+          {replying && <ReplyInput onSubmit={handleReplySubmit} onCancel={() => setReplying(false)} />}
         </div>
       </div>
 
-      {/* Visible nested replies */}
-      {visibleReplies.map((reply) => (
-        <Message key={reply.id} msg={reply} depth={depth + 1} onAddReply={onAddReply} onExpand={onExpand} onDelete={onDelete} />
+      {(msg.replies || []).map((reply) => (
+        <Message key={reply.id} msg={reply} depth={depth + 1} currentUid={currentUid} onReply={onReply} onDelete={onDelete} />
       ))}
-
-      {/* Show more */}
-      {hiddenCount > 0 && (
-        <div className={`mt-3 ${depth === 0 ? 'pl-14' : 'pl-4'}`}>
-          <button
-            onClick={() => onExpand(msg.id)}
-            className="flex items-center gap-1 text-xs text-purple-600 hover:text-purple-800 transition-colors"
-          >
-            ↳ Show {hiddenCount} more {hiddenCount === 1 ? 'reply' : 'replies'}
-          </button>
-        </div>
-      )}
     </div>
   )
 }
 
-// ─── Page ─────────────────────────────────────────────────────────────────────
+export default function ChatPage() {
+  const { classCode: rawClassCode } = useParams()
+  const classCode = rawClassCode ? decodeURIComponent(rawClassCode) : null
+  const { user } = useAuth()
 
-export default function ChatPage({ showUpperclassmen = false }) {
-  const [threads, setThreads] = useState(SEED_THREADS)
-  const [message, setMessage] = useState('')
+  const [flatMessages, setFlatMessages] = useState([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState(null)
+  const [text, setText] = useState('')
   const [anonymous, setAnonymous] = useState(false)
+  const [sending, setSending] = useState(false)
 
-  const visibleThreads = showUpperclassmen
-    ? threads.filter((t) => t.badge === 'Previously Took Course')
-    : threads
-
-  function handleDelete(id) {
-    setThreads((prev) => deleteMessage(prev, id))
-  }
-
-  function handleSend() {
-    if (!message.trim()) return
-    const newMsg = {
-      id: nextId++,
-      isOwn: true,
-      ...(anonymous
-        ? { anonymous: true, avatarBg: '#E5E7EB', badge: 'Anonymous' }
-        : { author: 'Jane Doe', initials: 'JD', avatarBg: '#7C3AED', avatarColor: '#FFFFFF' }),
-      time: now(),
-      text: message.trim(),
-      replies: [],
-      hiddenCount: 0,
+  useEffect(() => {
+    if (!classCode) {
+      setFlatMessages([])
+      setLoading(false)
+      return
     }
-    setThreads((prev) => [...prev, newMsg])
-    setMessage('')
-  }
+    setLoading(true)
+    setError(null)
+    const unsub = subscribeToMessages(classCode, (msgs, err) => {
+      if (err) {
+        setError(err)
+        setLoading(false)
+        return
+      }
+      setFlatMessages(msgs)
+      setLoading(false)
+    })
+    return unsub
+  }, [classCode])
 
-  function handleAddReply(parentId, text) {
-    const newReply = {
-      id: nextId++,
-      isOwn: true,
-      ...(anonymous
-        ? { anonymous: true, avatarBg: '#E5E7EB', badge: 'Anonymous' }
-        : { author: 'Jane Doe', initials: 'JD', avatarBg: '#7C3AED', avatarColor: '#FFFFFF' }),
-      time: now(),
-      text,
-      replies: [],
-      hiddenCount: 0,
+  const threads = useMemo(() => buildThreadTree(flatMessages), [flatMessages])
+
+  function authorPayload() {
+    return {
+      uid: user?.uid,
+      name: user?.displayName || user?.email?.split('@')[0] || 'Student',
+      anonymous,
     }
-    setThreads((prev) => appendReply(prev, parentId, newReply))
   }
 
-  function handleExpand(msgId) {
-    setThreads((prev) => expandHidden(prev, msgId))
+  async function handleSend() {
+    if (!classCode || !user || !text.trim() || sending) return
+    setSending(true)
+    try {
+      await sendMessage({ classCode, author: authorPayload(), text, parentId: null })
+      setText('')
+    } catch (e) {
+      setError(e)
+    } finally {
+      setSending(false)
+    }
+  }
+
+  async function handleReply(parentId, replyText) {
+    if (!classCode || !user) return
+    try {
+      await sendMessage({ classCode, author: authorPayload(), text: replyText, parentId })
+    } catch (e) {
+      setError(e)
+    }
+  }
+
+  async function handleDelete(msgId) {
+    if (!classCode) return
+    try {
+      await softDeleteMessage(classCode, msgId)
+    } catch (e) {
+      setError(e)
+    }
+  }
+
+  if (!classCode) {
+    return (
+      <div className="flex-1 flex items-center justify-center p-6">
+        <div className="text-center">
+          <p className="text-sm text-gray-500">Pick a class from the sidebar to open its chat.</p>
+        </div>
+      </div>
+    )
   }
 
   return (
     <div className="flex-1 flex flex-col p-6 overflow-hidden min-h-0">
       <div className="flex-1 min-h-0 bg-white rounded-2xl border border-gray-200 shadow-sm flex flex-col overflow-hidden">
 
+        {/* Header */}
+        <div className="px-7 py-4 border-b border-gray-100">
+          <h1 className="text-base font-semibold text-gray-800">{classCode}</h1>
+          <p className="text-xs text-gray-400 mt-0.5">Class chat</p>
+        </div>
+
         {/* Message feed */}
         <div className="flex-1 overflow-y-auto px-7 py-7">
+          {loading && (
+            <p className="text-sm text-gray-400 animate-pulse">Loading messages…</p>
+          )}
+
+          {error && (
+            <div className="bg-red-50 border border-red-200 rounded-lg p-3 text-sm text-red-700">
+              Couldn't load messages: {error.message || String(error)}
+            </div>
+          )}
+
+          {!loading && !error && threads.length === 0 && (
+            <div className="text-center py-12">
+              <p className="text-sm text-gray-500">No messages yet.</p>
+              <p className="text-xs text-gray-400 mt-1">Be the first to post in {classCode}.</p>
+            </div>
+          )}
+
           <div className="flex flex-col gap-7">
-            {visibleThreads.map((thread) => (
+            {threads.map((thread) => (
               <Message
                 key={thread.id}
                 msg={thread}
                 depth={0}
-                onAddReply={handleAddReply}
-                onExpand={handleExpand}
+                currentUid={user?.uid}
+                onReply={handleReply}
                 onDelete={handleDelete}
               />
             ))}
           </div>
         </div>
 
-        {/* Post Anonymously toggle */}
+        {/* Anonymous toggle */}
         <div className="px-5 py-3 border-t border-gray-100 flex items-center gap-3">
           <div className="w-9 h-9 rounded-full bg-gray-100 flex items-center justify-center flex-shrink-0">
             <svg className="w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -417,34 +343,23 @@ export default function ChatPage({ showUpperclassmen = false }) {
         {/* Input bar */}
         <div className="px-5 pb-5 pt-3 border-t border-gray-100">
           <div className="flex items-center gap-3 border border-gray-200 rounded-xl px-4 py-3 bg-gray-50">
-            <button
-              className="w-7 h-7 rounded-full flex items-center justify-center text-gray-500 hover:bg-gray-200 transition-colors flex-shrink-0"
-              style={{ border: '1.5px solid #D1D5DB' }}
-            >
-              <span style={{ fontSize: 18, fontWeight: 300, lineHeight: 1 }}>+</span>
-            </button>
-            <button className="flex-shrink-0 text-gray-400 hover:text-gray-600 transition-colors">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#9CA3AF" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="12" r="10" />
-                <path d="M8 13s1.5 2 4 2 4-2 4-2" />
-                <line x1="9" y1="9" x2="9.01" y2="9" />
-                <line x1="15" y1="9" x2="15.01" y2="9" />
-              </svg>
-            </button>
             <input
               type="text"
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
+              value={text}
+              onChange={(e) => setText(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && handleSend()}
-              placeholder="Type a message to the class..."
-              className="flex-1 bg-transparent border-none outline-none text-sm text-gray-800 placeholder:text-gray-400"
+              placeholder={`Type a message to ${classCode}...`}
+              disabled={sending}
+              className="flex-1 bg-transparent border-none outline-none text-sm text-gray-800 placeholder:text-gray-400 disabled:opacity-50"
             />
             <button
               onClick={handleSend}
-              className="w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0 transition-colors"
+              disabled={!text.trim() || sending}
+              className="w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0 transition-colors disabled:opacity-40"
               style={{ backgroundColor: '#5B21B6' }}
-              onMouseOver={(e) => (e.currentTarget.style.backgroundColor = '#4C1D95')}
+              onMouseOver={(e) => !e.currentTarget.disabled && (e.currentTarget.style.backgroundColor = '#4C1D95')}
               onMouseOut={(e) => (e.currentTarget.style.backgroundColor = '#5B21B6')}
+              title={text.trim() ? 'Send message' : 'Type a message first'}
             >
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" strokeLinecap="round" strokeLinejoin="round">
                 <line x1="22" y1="2" x2="11" y2="13" stroke="#fff" strokeWidth="2.2" />

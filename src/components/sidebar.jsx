@@ -68,7 +68,7 @@ export default function Sidebar() {
               return (
                 <li
                   key={c.id}
-                  onClick={() => navigate('/chat')}
+                  onClick={() => navigate(`/chat/${encodeURIComponent(c.code || c.id)}`)}
                   className={`group flex items-center justify-between px-2 py-1.5 rounded-btn text-label cursor-pointer transition-colors ${
                     inClassRoute ? 'text-sub hover:bg-page hover:text-primary' : 'text-sub hover:bg-page hover:text-primary'
                   }`}

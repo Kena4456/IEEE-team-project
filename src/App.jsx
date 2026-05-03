@@ -42,6 +42,7 @@ function Dashboard() {
               <Route path="/qa" element={<div className="flex-1 overflow-y-auto w-full"><QAndA /></div>} />
               <Route path="/mentor/qa" element={<div className="flex-1 overflow-y-auto w-full"><QAndA isMentorView={true} /></div>} />
               <Route path="/chat" element={<ChatPage />} />
+              <Route path="/chat/:classCode" element={<ChatPage />} />
               <Route path="/study" element={<StudySessions />} />
               <Route path="/resources" element={<ResourcesPage />} />
               <Route path="/discover" element={<DashboardOverview />} />
